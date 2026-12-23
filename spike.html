@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://generativelanguage.googleapis.com; img-src data:; form-action 'none'; base-uri 'none';">
+  <link rel="icon" href="data:,">
+  <title>Text-to-Checklist — Phase 0 file:// Spike</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8f9fb;
+      --fg: #1a1f29;
+      --card: #ffffff;
+      --border: #d5dce6;
+      --ok: #127c3d;
+      --fail: #b42318;
+      --warn: #a15c07;
+      --muted: #5a6577;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #11161f;
+        --fg: #e7edf5;
+        --card: #19212e;
+        --border: #2c384b;
+        --ok: #4ade80;
+        --fail: #f87171;
+        --warn: #fbbf24;
+        --muted: #98a4b8;
+      }
+    }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      max-width: 820px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      line-height: 1.5;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1rem;
+    }
+    .row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin-top: 0.5rem; }
+    input, button {
+      font: inherit;
+      padding: 0.45rem 0.75rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+    }
+    input { flex: 1; min-width: 200px; }
+    button { cursor: pointer; font-weight: 600; }
+    .status { font-weight: 700; }
+    .ok { color: var(--ok); }
+    .fail { color: var(--fail); }
+    .warn { color: var(--warn); }
+    pre {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.75rem;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>Phase 0: <code>file://</code> Feasibility Spike</h1>
+  <p class="muted">
+    Open this file directly from disk (<code>file://</code>) in Chrome and Firefox to verify IndexedDB,
+    Web Crypto, Clipboard, CSP, and Gemini CORS behavior before relying on them.
+  </p>
+
+  <div class="card">
+    <h2>1. Environment &amp; Offline Capabilities (Auto-run)</h2>
+    <div id="env-results"></div>
+    <div class="row">
+      <button id="btn-rerun" type="button">Re-run Local Checks</button>
+      <button id="btn-clear-idb" type="button">Delete Spike DB</button>
+      <button id="btn-copy" type="button">Test Clipboard Copy</button>
+    </div>
+    <pre id="local-log"></pre>
+  </div>
+
+  <div class="card">
+    <h2>2. Gemini <code>generateContent</code> CORS &amp; Schema Check (Manual)</h2>
+    <p class="muted">
+      Leave API key empty to send a dummy key (proves CORS preflight with <code>Origin: null</code> + <code>x-goog-api-key</code>
+      if an HTTP 400/401 JSON error comes back instead of a network/CORS TypeError). Or paste a real key to test the
+      full structured output response.
+    </p>
+    <div class="row">
+      <input id="input-model" type="text" value="gemini-3.8-flash" aria-label="Gemini model">
+      <input id="input-key" type="password" placeholder="Optional real API key (blank = CORS preflight probe)" aria-label="Gemini API key">
+      <button id="btn-gemini" type="button">Run Gemini Request</button>
+    </div>
+    <pre id="gemini-log">Not run yet.</pre>
+  </div>
+
+  <script>
+    'use strict';
+
+    const localLog = document.getElementById('local-log');
+    const envResults = document.getElementById('env-results');
+    const geminiLog = document.getElementById('gemini-log');
+
+    function addLine(container, label, ok, detail) {
+      const p = document.createElement('p');
+      const strong = document.createElement('strong');
+      strong.textContent = label + ': ';
+      const span = document.createElement('span');
+      span.className = 'status ' + (ok === true ? 'ok' : ok === false ? 'fail' : 'warn');
+      span.textContent = ok === true ? 'PASS' : ok === false ? 'FAIL' : 'WARN';
+      p.appendChild(strong);
+      p.appendChild(span);
+      if (detail) {
+        p.appendChild(document.createTextNode(' — ' + detail));
+      }
+      container.appendChild(p);
+    }
+
+    function openSpikeDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open('ttc-spike-db', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('kv')) {
+            db.createObjectStore('kv', { keyPath: 'k' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function testIndexedDB() {
+      const db = await openSpikeDb();
+      const prev = await new Promise((resolve, reject) => {
+        const tx = db.transaction('kv', 'readonly');
+        const req = tx.objectStore('kv').get('visits');
+        req.onsuccess = () => resolve(req.result ? req.result.v : 0);
+        req.onerror = () => reject(req.error);
+      });
+      const next = prev + 1;
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('kv', 'readwrite');
+        tx.objectStore('kv').put({ k: 'visits', v: next, at: new Date().toISOString() });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      const verify = await new Promise((resolve, reject) => {
+        const tx = db.transaction('kv', 'readonly');
+        const req = tx.objectStore('kv').get('visits');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      return { prev, current: verify.v, at: verify.at };
+    }
+
+    async function testWebCrypto() {
+      if (!window.crypto || !window.crypto.subtle) {
+        throw new Error('crypto.subtle unavailable (isSecureContext=' + window.isSecureContext + ')');
+      }
+      const t0 = performance.now();
+      const enc = new TextEncoder();
+      const dec = new TextDecoder();
+      const passphrase = 'correct-horse-battery-staple';
+      const secret = 'AIzaSy-test-secret-payload-12345';
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+
+      const baseKey = await crypto.subtle.importKey(
+        'raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']
+      );
+      const aesKey = await crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+      const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, enc.encode(secret));
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, cipher);
+      const decoded = dec.decode(plain);
+      const ms = Math.round(performance.now() - t0);
+      if (decoded !== secret) throw new Error('Decrypted text mismatch');
+      return { ms, cipherBytes: cipher.byteLength };
+    }
+
+    async function runLocalChecks() {
+      envResults.textContent = '';
+      const notes = [];
+      notes.push('URL: ' + window.location.href);
+      notes.push('Origin: ' + window.location.origin);
+      notes.push('isSecureContext: ' + window.isSecureContext);
+      notes.push('UserAgent: ' + navigator.userAgent);
+
+      addLine(envResults, 'Protocol', window.location.protocol === 'file:' ? true : 'warn', window.location.protocol);
+      addLine(envResults, 'Secure Context', window.isSecureContext === true, String(window.isSecureContext));
+
+      try {
+        const idb = await testIndexedDB();
+        addLine(envResults, 'IndexedDB', true, 'visit count = ' + idb.current + ' (reload page to verify persistence)');
+        notes.push('IndexedDB: OK ' + JSON.stringify(idb));
+      } catch (err) {
+        addLine(envResults, 'IndexedDB', false, String(err));
+        notes.push('IndexedDB ERROR: ' + String(err));
+      }
+
+      try {
+        const wc = await testWebCrypto();
+        addLine(envResults, 'Web Crypto (PBKDF2 600k + AES-GCM)', true, wc.ms + ' ms');
+        notes.push('Web Crypto: OK ' + JSON.stringify(wc));
+      } catch (err) {
+        addLine(envResults, 'Web Crypto (PBKDF2 600k + AES-GCM)', false, String(err));
+        notes.push('Web Crypto ERROR: ' + String(err));
+      }
+
+      localLog.textContent = notes.join('\n');
+    }
+
+    document.getElementById('btn-rerun').addEventListener('click', runLocalChecks);
+
+    document.getElementById('btn-clear-idb').addEventListener('click', () => {
+      const req = indexedDB.deleteDatabase('ttc-spike-db');
+      req.onsuccess = () => { localLog.textContent += '\nSpike DB deleted.'; };
+      req.onerror = () => { localLog.textContent += '\nDelete DB failed: ' + req.error; };
+    });
+
+    document.getElementById('btn-copy').addEventListener('click', async () => {
+      const sample = 'echo "hello from file://"';
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(sample);
+          localLog.textContent += '\nClipboard API: PASS (copied via navigator.clipboard)';
+          return;
+        }
+        throw new Error('navigator.clipboard missing');
+      } catch (err) {
+        const ta = document.createElement('textarea');
+        ta.value = sample;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        localLog.textContent += '\nClipboard API fallback (' + err + '): ' + (ok ? 'PASS' : 'FAIL');
+      }
+    });
+
+    document.getElementById('btn-gemini').addEventListener('click', async () => {
+      const model = document.getElementById('input-model').value.trim() || 'gemini-3.8-flash';
+      const rawKey = document.getElementById('input-key').value.trim();
+      const apiKey = rawKey || 'DUMMY_CORS_PROBE_KEY';
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+
+      const body = {
+        systemInstruction: {
+          parts: [{
+            text: 'Convert the text inside <source_text> into JSON matching {"title":"","sections":[{"heading":"","items":[{"text":"","command":null,"suggested":false,"children":[]}]}]}.'
+          }]
+        },
+        contents: [{
+          role: 'user',
+          parts: [{ text: '<source_text>\n# Deploy\n- Run tests\n```\n$ npm test\n```\n</source_text>' }]
+        }],
+        generationConfig: {
+          responseMimeType: 'application/json'
+        }
+      };
+
+      const t0 = performance.now();
+      geminiLog.textContent = 'Sending POST ' + url + ' ...';
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 60000);
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal
+        });
+        const text = await res.text();
+        const ms = Math.round(performance.now() - t0);
+        geminiLog.textContent =
+          'CORS & Network: PASS (received HTTP ' + res.status + ' in ' + ms + ' ms from file:// with x-goog-api-key)\n\n' +
+          text.slice(0, 2000);
+      } catch (err) {
+        const ms = Math.round(performance.now() - t0);
+        geminiLog.textContent = 'REQUEST FAILED after ' + ms + ' ms (timeout / CORS / network / CSP):\n' + String(err);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+
+    runLocalChecks();
+  </script>
+</body>
+</html>
+
